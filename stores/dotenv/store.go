@@ -12,15 +12,29 @@ import (
 
 // Store handles storage of dotenv data
 type Store struct {
-	config config.DotenvStoreConfig
+	config              config.DotenvStoreConfig
+	unencryptedComments bool
 }
 
 func NewStore(c *config.DotenvStoreConfig) *Store {
 	return &Store{config: *c}
 }
 
+// NewStoreWithUnencryptedComments creates a dotenv store that keeps comments in plaintext except '**...**' spans.
+func NewStoreWithUnencryptedComments(c *config.DotenvStoreConfig) *Store {
+	return &Store{config: *c, unencryptedComments: true}
+}
+
 func (store *Store) Name() string {
+	if store.unencryptedComments {
+		return "dotenv_without_comment"
+	}
 	return "dotenv"
+}
+
+// EncryptComments reports whether comments should be encrypted when writing this format.
+func (store *Store) EncryptComments() bool {
+	return !store.unencryptedComments
 }
 
 // LoadEncryptedFile loads an encrypted file's bytes onto a sops.Tree runtime object

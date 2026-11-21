@@ -9,6 +9,7 @@ import (
 func TestFormatFromString(t *testing.T) {
 	assert.Equal(t, Binary, FormatFromString("foobar"))
 	assert.Equal(t, Dotenv, FormatFromString("dotenv"))
+	assert.Equal(t, DotenvWithoutComment, FormatFromString("dotenv_without_comment"))
 	assert.Equal(t, Ini, FormatFromString("ini"))
 	assert.Equal(t, Yaml, FormatFromString("yaml"))
 	assert.Equal(t, Json, FormatFromString("json"))
@@ -26,6 +27,8 @@ func TestFormatForPath(t *testing.T) {
 func TestFormatForPathOrString(t *testing.T) {
 	assert.Equal(t, Binary, FormatForPathOrString("/path/to/foobar", ""))
 	assert.Equal(t, Dotenv, FormatForPathOrString("/path/to/foobar", "dotenv"))
+	assert.Equal(t, DotenvWithoutComment, FormatForPathOrString("/path/to/foobar", "dotenv_without_comment"))
+	assert.Equal(t, DotenvWithoutComment, FormatForPathOrString("/path/to/foobar.env", "dotenv_without_comment"))
 	assert.Equal(t, Dotenv, FormatForPathOrString("/path/to/foobar.env", ""))
 	assert.Equal(t, Ini, FormatForPathOrString("/path/to/foobar", "ini"))
 	assert.Equal(t, Ini, FormatForPathOrString("/path/to/foobar.ini", ""))

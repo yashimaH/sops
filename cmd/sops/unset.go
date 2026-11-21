@@ -53,7 +53,7 @@ func unset(opts unsetOpts) ([]byte, error) {
 	tree.Branches[0] = newBranch
 
 	err = common.EncryptTree(common.EncryptTreeOpts{
-		DataKey: dataKey, Tree: tree, Cipher: opts.Cipher,
+		DataKey: dataKey, Tree: tree, Cipher: opts.Cipher, OutputStore: opts.OutputStore,
 	})
 	if err != nil {
 		return nil, err

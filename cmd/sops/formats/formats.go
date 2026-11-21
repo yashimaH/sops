@@ -11,14 +11,17 @@ const (
 	Ini
 	Json
 	Yaml
+	// DotenvWithoutComment uses dotenv syntax and keeps comments in plaintext except '**...**' spans.
+	DotenvWithoutComment
 )
 
 var stringToFormat = map[string]Format{
-	"binary": Binary,
-	"dotenv": Dotenv,
-	"ini":    Ini,
-	"json":   Json,
-	"yaml":   Yaml,
+	"binary":                 Binary,
+	"dotenv":                 Dotenv,
+	"dotenv_without_comment": DotenvWithoutComment,
+	"ini":                    Ini,
+	"json":                   Json,
+	"yaml":                   Yaml,
 }
 
 // FormatFromString returns a Format from a string.

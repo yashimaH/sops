@@ -56,7 +56,7 @@ func set(opts setOpts) ([]byte, bool, error) {
 	}
 
 	err = common.EncryptTree(common.EncryptTreeOpts{
-		DataKey: dataKey, Tree: tree, Cipher: opts.Cipher,
+		DataKey: dataKey, Tree: tree, Cipher: opts.Cipher, OutputStore: opts.OutputStore,
 	})
 	if err != nil {
 		return nil, false, err

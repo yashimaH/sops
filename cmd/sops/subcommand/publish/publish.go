@@ -105,11 +105,12 @@ func Run(opts Opts) error {
 			}
 
 			tree.Metadata = sops.Metadata{
-				KeyGroups:         conf.KeyGroups,
-				UnencryptedSuffix: conf.UnencryptedSuffix,
-				EncryptedSuffix:   conf.EncryptedSuffix,
-				Version:           version.Version,
-				ShamirThreshold:   conf.ShamirThreshold,
+				KeyGroups:           conf.KeyGroups,
+				UnencryptedSuffix:   conf.UnencryptedSuffix,
+				EncryptedSuffix:     conf.EncryptedSuffix,
+				UnencryptedComments: tree.Metadata.UnencryptedComments,
+				Version:             version.Version,
+				ShamirThreshold:     conf.ShamirThreshold,
 			}
 
 			dataKey, errs := tree.GenerateDataKeyWithKeyServices(opts.KeyServices)
@@ -119,9 +120,10 @@ func Run(opts Opts) error {
 			}
 
 			err = common.EncryptTree(common.EncryptTreeOpts{
-				DataKey: dataKey,
-				Tree:    tree,
-				Cipher:  opts.Cipher,
+				DataKey:     dataKey,
+				Tree:        tree,
+				Cipher:      opts.Cipher,
+				OutputStore: opts.InputStore,
 			})
 			if err != nil {
 				return err

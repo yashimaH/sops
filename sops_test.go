@@ -3,9 +3,11 @@ package sops
 import (
 	"bytes"
 	"fmt"
+	"math/rand"
 	"reflect"
 	"strings"
 	"testing"
+	"testing/quick"
 
 	"github.com/stretchr/testify/assert"
 
@@ -54,6 +56,162 @@ func (c encPrefixCipher) Decrypt(value string, key []byte, path string) (plainte
 		return nil, fmt.Errorf("String not prefixed with 'ENC:'")
 	}
 	return v, nil
+}
+
+func TestUnencryptedCommentsPreserveValueSelection(t *testing.T) {
+	tests := []struct {
+		name      string
+		metadata  Metadata
+		encrypted [3]bool
+	}{
+		{"all values", Metadata{}, [3]bool{true, true, true}},
+		{"unencrypted suffix", Metadata{UnencryptedSuffix: "_unencrypted"}, [3]bool{true, false, true}},
+		{"encrypted regex", Metadata{EncryptedRegex: "^SECRET$"}, [3]bool{true, false, false}},
+		{"encrypted comment regex", Metadata{EncryptedCommentRegex: "^sops:enc$"}, [3]bool{true, false, false}},
+		{"unencrypted comment regex", Metadata{UnencryptedCommentRegex: "^sops:public$"}, [3]bool{true, false, true}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, macOnlyEncrypted := range []bool{false, true} {
+				metadata := tc.metadata
+				metadata.UnencryptedComments = true
+				metadata.MACOnlyEncrypted = macOnlyEncrypted
+				tree := Tree{
+					Metadata: metadata,
+					Branches: TreeBranches{{
+						{Key: Comment{Value: "sops:enc"}},
+						{Key: Comment{Value: "consecutive comment"}},
+						{Key: "SECRET", Value: "secret"},
+						{Key: Comment{Value: "sops:public"}},
+						{Key: "PUBLIC_unencrypted", Value: "public"},
+						{Key: "OTHER", Value: "other"},
+						{Key: Comment{Value: "ENC:literal"}},
+					}},
+				}
+				original := append(TreeBranch(nil), tree.Branches[0]...)
+				key := bytes.Repeat([]byte("f"), 32)
+				mac, err := tree.Encrypt(key, encPrefixCipher{})
+				if !assert.NoError(t, err) {
+					return
+				}
+				for i, index := range []int{2, 4, 5} {
+					expected := original[index].Value.(string)
+					if tc.encrypted[i] {
+						expected = "ENC:" + expected
+					}
+					assert.Equal(t, expected, tree.Branches[0][index].Value)
+				}
+				for _, index := range []int{0, 1, 3, 6} {
+					assert.Equal(t, original[index], tree.Branches[0][index])
+				}
+				decryptedMAC, err := tree.Decrypt(key, encPrefixCipher{})
+				assert.NoError(t, err)
+				assert.Equal(t, mac, decryptedMAC)
+				assert.Equal(t, original, tree.Branches[0])
+			}
+		})
+	}
+}
+
+func TestUnencryptedCommentsMarkedSpans(t *testing.T) {
+	key := bytes.Repeat([]byte("f"), 32)
+	original := TreeBranch{
+		{Key: Comment{Value: " サーバーの IP アドレス"}},
+		{Key: Comment{Value: " ** ここの行を暗号化対象にしてほしい **"}},
+		{Key: Comment{Value: " テスト用に 100.XXX.XXX.XXX 形式にする"}},
+		{Key: Comment{Value: " inline **100.64.12.34** and **8443** port"}},
+		{Key: Comment{Value: " ********************"}},
+		{Key: Comment{Value: " **** Section Header ****"}},
+		{Key: Comment{Value: " single * and unclosed ** marker"}},
+		{Key: Comment{Value: " ENC:literal", Inline: true}},
+		{Key: Comment{Value: " inline **secret**", Inline: true}},
+		{Key: "TEST_SERVER_IP", Value: `"ここも暗号化対象"`},
+	}
+
+	tree := Tree{
+		Metadata: Metadata{UnencryptedComments: true},
+		Branches: TreeBranches{append(TreeBranch(nil), original...)},
+	}
+
+	mac, err := tree.Encrypt(key, encPrefixCipher{})
+	assert.NoError(t, err)
+
+	assert.Equal(t, Comment{Value: " サーバーの IP アドレス"}, tree.Branches[0][0].Key)
+	assert.Equal(t, Comment{Value: " **ENC: ここの行を暗号化対象にしてほしい **"}, tree.Branches[0][1].Key)
+	assert.Equal(t, Comment{Value: " テスト用に 100.XXX.XXX.XXX 形式にする"}, tree.Branches[0][2].Key)
+	assert.Equal(t, Comment{Value: " inline **ENC:100.64.12.34** and **ENC:8443** port"}, tree.Branches[0][3].Key)
+	assert.Equal(t, Comment{Value: " ********************"}, tree.Branches[0][4].Key)
+	assert.Equal(t, Comment{Value: " **** Section Header ****"}, tree.Branches[0][5].Key)
+	assert.Equal(t, Comment{Value: " single * and unclosed ** marker"}, tree.Branches[0][6].Key)
+	assert.Equal(t, Comment{Value: " ENC:literal", Inline: true}, tree.Branches[0][7].Key)
+	assert.Equal(t, Comment{Value: " inline **ENC:secret**", Inline: true}, tree.Branches[0][8].Key)
+	assert.Equal(t, `ENC:"ここも暗号化対象"`, tree.Branches[0][9].Value)
+
+	decMAC, err := tree.Decrypt(key, encPrefixCipher{})
+	assert.NoError(t, err)
+	assert.Equal(t, mac, decMAC)
+	assert.Equal(t, original, tree.Branches[0])
+}
+
+func TestUnencryptedCommentsMarkedSpanWithCommentRegex(t *testing.T) {
+	key := bytes.Repeat([]byte("f"), 32)
+	for _, macOnlyEncrypted := range []bool{false, true} {
+		original := TreeBranch{
+			{Key: Comment{Value: " **sops:enc**"}},
+			{Key: "SECRET", Value: "secret"},
+			{Key: Comment{Value: " normal comment"}},
+			{Key: "PLAIN", Value: "plain"},
+		}
+		tree := Tree{
+			Metadata: Metadata{
+				UnencryptedComments:   true,
+				EncryptedCommentRegex: "sops:enc",
+				MACOnlyEncrypted:      macOnlyEncrypted,
+			},
+			Branches: TreeBranches{append(TreeBranch(nil), original...)},
+		}
+
+		mac, err := tree.Encrypt(key, encPrefixCipher{})
+		assert.NoError(t, err)
+		assert.Equal(t, Comment{Value: " **ENC:sops:enc**"}, tree.Branches[0][0].Key)
+		assert.Equal(t, "ENC:secret", tree.Branches[0][1].Value)
+		assert.Equal(t, "plain", tree.Branches[0][3].Value)
+
+		decMAC, err := tree.Decrypt(key, encPrefixCipher{})
+		assert.NoError(t, err)
+		assert.Equal(t, mac, decMAC)
+		assert.Equal(t, original, tree.Branches[0])
+	}
+}
+
+func TestUnencryptedCommentsMarkedSpanRoundTripQuick(t *testing.T) {
+	key := bytes.Repeat([]byte("k"), 32)
+	alphabet := []rune{'*', ' ', 'a', 'b', 'あ', '漢', '1', ':', '[', ']'}
+
+	prop := func(seed int64) bool {
+		rng := rand.New(rand.NewSource(seed))
+		n := rng.Intn(40)
+		var b strings.Builder
+		for i := 0; i < n; i++ {
+			b.WriteRune(alphabet[rng.Intn(len(alphabet))])
+		}
+		input := b.String()
+		tree := Tree{
+			Metadata: Metadata{UnencryptedComments: true},
+			Branches: TreeBranches{{{Key: Comment{Value: input}}}},
+		}
+		encMAC, err := tree.Encrypt(key, encPrefixCipher{})
+		if err != nil {
+			return false
+		}
+		decMAC, err := tree.Decrypt(key, encPrefixCipher{})
+		if err != nil {
+			return false
+		}
+		return encMAC == decMAC && tree.Branches[0][0].Key == (Comment{Value: input})
+	}
+
+	assert.NoError(t, quick.Check(prop, &quick.Config{MaxCount: 500}))
 }
 
 func TestUnencryptedSuffix(t *testing.T) {

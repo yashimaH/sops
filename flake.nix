@@ -114,16 +114,19 @@
             export SOPS_AGE_KEY_FILE="$ageKeyFile"
 
             cat >"$checkDir/plain.env" <<'EOF'
-            # test comment
+            # plain comment
+            # ** secret comment **
             SECRET=super-secret-value
             PUBLIC_unencrypted=public-value
             EOF
 
-            "$out/bin/sops" encrypt --age "$ageRecipient" --output "$checkDir/enc.env" "$checkDir/plain.env"
-            if grep -q "super-secret-value" "$checkDir/enc.env"; then
+            "$out/bin/sops" encrypt --age "$ageRecipient" --output-type dotenv_without_comment --output "$checkDir/enc.env" "$checkDir/plain.env"
+            if grep -qE "super-secret-value|secret comment" "$checkDir/enc.env"; then
               echo "Plaintext secret leaked into encrypted dotenv output" >&2
               exit 1
             fi
+            grep -q "^# plain comment$" "$checkDir/enc.env"
+            grep -qE "^# \*\*ENC\[AES256_GCM,.*,type:comment\]\*\*$" "$checkDir/enc.env"
             grep -q "^PUBLIC_unencrypted=public-value$" "$checkDir/enc.env"
 
             "$out/bin/sops" decrypt --output "$checkDir/dec.env" "$checkDir/enc.env"

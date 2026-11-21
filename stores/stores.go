@@ -52,6 +52,7 @@ type metadata struct {
 	EncryptedRegex            string      `mapstructure:"encrypted_regex,omitempty"`
 	UnencryptedCommentRegex   string      `mapstructure:"unencrypted_comment_regex,omitempty"`
 	EncryptedCommentRegex     string      `mapstructure:"encrypted_comment_regex,omitempty"`
+	UnencryptedComments       bool        `mapstructure:"unencrypted_comments,omitempty"`
 	MACOnlyEncrypted          bool        `mapstructure:"mac_only_encrypted,omitempty"`
 	Version                   string      `mapstructure:"version"`
 }
@@ -125,6 +126,7 @@ func metadataFromInternal(sopsMetadata sops.Metadata) metadata {
 	m.EncryptedRegex = sopsMetadata.EncryptedRegex
 	m.UnencryptedCommentRegex = sopsMetadata.UnencryptedCommentRegex
 	m.EncryptedCommentRegex = sopsMetadata.EncryptedCommentRegex
+	m.UnencryptedComments = sopsMetadata.UnencryptedComments
 	m.MessageAuthenticationCode = sopsMetadata.MessageAuthenticationCode
 	m.MACOnlyEncrypted = sopsMetadata.MACOnlyEncrypted
 	m.Version = sopsMetadata.Version
@@ -307,6 +309,7 @@ func (m *metadata) ToInternal() (sops.Metadata, error) {
 		EncryptedRegex:            m.EncryptedRegex,
 		UnencryptedCommentRegex:   m.UnencryptedCommentRegex,
 		EncryptedCommentRegex:     m.EncryptedCommentRegex,
+		UnencryptedComments:       m.UnencryptedComments,
 		MACOnlyEncrypted:          m.MACOnlyEncrypted,
 		LastModified:              lastModified,
 	}, nil

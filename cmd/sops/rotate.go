@@ -75,7 +75,7 @@ func rotate(opts rotateOpts) ([]byte, error) {
 
 	// Reencrypt the file with the new key
 	err = common.EncryptTree(common.EncryptTreeOpts{
-		DataKey: dataKey, Tree: tree, Cipher: opts.Cipher,
+		DataKey: dataKey, Tree: tree, Cipher: opts.Cipher, OutputStore: opts.OutputStore,
 	})
 	if err != nil {
 		return nil, err

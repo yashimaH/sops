@@ -443,6 +443,9 @@ func (branch TreeBranch) walkBranch(in TreeBranch, path []string, commentsStack 
 }
 
 func (tree Tree) shouldBeEncrypted(path []string, commentsStack [][]string, isComment bool) bool {
+	if isComment && tree.Metadata.UnencryptedComments {
+		return false
+	}
 	encrypted := true
 	if tree.Metadata.UnencryptedSuffix != "" {
 		for _, v := range path {
@@ -516,6 +519,87 @@ func (tree Tree) shouldBeEncrypted(path []string, commentsStack [][]string, isCo
 	return encrypted
 }
 
+func transformMarkedCommentSpans(s string, transform func(string) (string, error)) (string, error) {
+	if !strings.Contains(s, "**") {
+		return s, nil
+	}
+	var out strings.Builder
+	out.Grow(len(s))
+	for i := 0; i < len(s); {
+		if s[i] != '*' {
+			nextStar := strings.IndexByte(s[i:], '*')
+			if nextStar == -1 {
+				out.WriteString(s[i:])
+				break
+			}
+			out.WriteString(s[i : i+nextStar])
+			i += nextStar
+			continue
+		}
+
+		starCount := 0
+		for i+starCount < len(s) && s[i+starCount] == '*' {
+			starCount++
+		}
+		// Runs of 4+ '*' (e.g. '****' or '# ********' banners) are treated as literal text
+		// rather than an empty '**' delimiter pair.
+		if starCount < 2 || starCount >= 4 {
+			out.WriteString(s[i : i+starCount])
+			i += starCount
+			continue
+		}
+
+		rest := s[i+2:]
+		closeIdx := strings.Index(rest, "**")
+		if closeIdx == -1 {
+			out.WriteString(s[i:])
+			break
+		}
+
+		inner := rest[:closeIdx]
+		transformed, err := transform(inner)
+		if err != nil {
+			return "", err
+		}
+		out.WriteString("**")
+		out.WriteString(transformed)
+		out.WriteString("**")
+		i += 2 + closeIdx + 2
+	}
+	return out.String(), nil
+}
+
+func encryptMarkedCommentSpans(comment Comment, key []byte, cipher Cipher, additionalData string) (Comment, error) {
+	encryptedValue, err := transformMarkedCommentSpans(comment.Value, func(inner string) (string, error) {
+		return cipher.Encrypt(Comment{Value: inner}, key, additionalData)
+	})
+	if err != nil {
+		return Comment{}, err
+	}
+	return Comment{Value: encryptedValue, Inline: comment.Inline}, nil
+}
+
+func decryptMarkedCommentSpans(comment Comment, key []byte, cipher Cipher, additionalData string) (Comment, error) {
+	decryptedValue, err := transformMarkedCommentSpans(comment.Value, func(inner string) (string, error) {
+		plain, err := cipher.Decrypt(inner, key, additionalData)
+		if err != nil {
+			return "", err
+		}
+		switch plain := plain.(type) {
+		case Comment:
+			return plain.Value, nil
+		case string:
+			return plain, nil
+		default:
+			return "", fmt.Errorf("expected decrypted comment span to be Comment or string, got %T", plain)
+		}
+	})
+	if err != nil {
+		return Comment{}, err
+	}
+	return Comment{Value: decryptedValue, Inline: comment.Inline}, nil
+}
+
 // Encrypt walks over the tree and encrypts all values with the provided cipher,
 // except those whose key ends with the UnencryptedSuffix specified on the
 // Metadata struct, those not ending with EncryptedSuffix, if EncryptedSuffix
@@ -525,6 +609,7 @@ func (tree Tree) shouldBeEncrypted(path []string, commentsStack [][]string, isCo
 // not matching EncryptedCommentRegex, if EncryptedCommentRegex is provided (by default
 // it is not), or those with their comment matching UnencryptedCommentRegex, if
 // UnencryptedCommentRegex is provided (by default it is not).
+// Comments are left in plaintext except '**...**' spans when UnencryptedComments is set.
 // If encryption is successful, it returns the MAC for the encrypted tree
 // (all values if MACOnlyEncrypted is false, or only over values which end
 // up encrypted if MACOnlyEncrypted is true).
@@ -540,7 +625,15 @@ func (tree Tree) Encrypt(key []byte, cipher Cipher) (string, error) {
 	}
 	walk := func(branch TreeBranch) error {
 		_, err := branch.walkBranch(branch, make([]string, 0), make([][]string, 0), func(in interface{}, path []string, commentsStack [][]string) (interface{}, error) {
-			_, ok := in.(Comment)
+			c, ok := in.(Comment)
+			if ok && tree.Metadata.UnencryptedComments {
+				pathString := strings.Join(path, ":") + ":"
+				encryptedComment, err := encryptMarkedCommentSpans(c, key, cipher, pathString)
+				if err != nil {
+					return nil, fmt.Errorf("Could not encrypt comment span: %s", err)
+				}
+				return encryptedComment, nil
+			}
 			encrypted := tree.shouldBeEncrypted(path, commentsStack, ok)
 			if !tree.Metadata.MACOnlyEncrypted || encrypted {
 				// Only add to MAC if not a comment
@@ -606,6 +699,20 @@ func (tree Tree) Decrypt(key []byte, cipher Cipher) (string, error) {
 	walk := func(branch TreeBranch) error {
 		_, err := branch.walkBranch(branch, make([]string, 0), make([][]string, 0), func(in interface{}, path []string, commentsStack [][]string) (interface{}, error) {
 			c, isComment := in.(Comment)
+			if isComment && tree.Metadata.UnencryptedComments {
+				pathString := strings.Join(path, ":") + ":"
+				decryptedComment, err := decryptMarkedCommentSpans(c, key, cipher, pathString)
+				if err != nil {
+					return nil, fmt.Errorf("Could not decrypt comment span: %s", err)
+				}
+				if len(commentsStack) > 0 {
+					last := commentsStack[len(commentsStack)-1]
+					if len(last) > 0 {
+						last[len(last)-1] = decryptedComment.Value
+					}
+				}
+				return decryptedComment, nil
+			}
 			encrypted := tree.shouldBeEncrypted(path, commentsStack, isComment)
 			var v interface{}
 			if encrypted {
@@ -687,6 +794,7 @@ type Metadata struct {
 	EncryptedRegex            string
 	UnencryptedCommentRegex   string
 	EncryptedCommentRegex     string
+	UnencryptedComments       bool
 	MessageAuthenticationCode string
 	MACOnlyEncrypted          bool
 	Version                   string
@@ -757,6 +865,12 @@ type Store interface {
 type SingleValueStore interface {
 	Store
 	IsSingleValueStore() bool
+}
+
+// CommentEncryptionStore allows a store to specify whether comments should be encrypted.
+type CommentEncryptionStore interface {
+	Store
+	EncryptComments() bool
 }
 
 // MasterKeyCount returns the number of master keys available

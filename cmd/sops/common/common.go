@@ -47,6 +47,10 @@ func newDotenvStore(c *config.StoresConfig) Store {
 	return dotenv.NewStore(&c.Dotenv)
 }
 
+func newDotenvWithoutCommentStore(c *config.StoresConfig) Store {
+	return dotenv.NewStoreWithUnencryptedComments(&c.Dotenv)
+}
+
 func newIniStore(c *config.StoresConfig) Store {
 	return ini.NewStore(&c.INI)
 }
@@ -60,11 +64,12 @@ func newYamlStore(c *config.StoresConfig) Store {
 }
 
 var storeConstructors = map[Format]storeConstructor{
-	Binary: newBinaryStore,
-	Dotenv: newDotenvStore,
-	Ini:    newIniStore,
-	Json:   newJsonStore,
-	Yaml:   newYamlStore,
+	Binary:               newBinaryStore,
+	Dotenv:               newDotenvStore,
+	DotenvWithoutComment: newDotenvWithoutCommentStore,
+	Ini:                  newIniStore,
+	Json:                 newJsonStore,
+	Yaml:                 newYamlStore,
 }
 
 // DecryptTreeOpts are the options needed to decrypt a tree
@@ -111,6 +116,8 @@ func DecryptTree(opts DecryptTreeOpts) (dataKey []byte, err error) {
 type EncryptTreeOpts struct {
 	// Tree is the tree to be encrypted
 	Tree *sops.Tree
+	// OutputStore optionally specifies encryption settings required by the output format
+	OutputStore sops.Store
 	// Cipher is the cryptographic cipher to use to encrypt the values inside the tree
 	Cipher sops.Cipher
 	// DataKey is the key the cipher should use to encrypt the values inside the tree
@@ -119,6 +126,10 @@ type EncryptTreeOpts struct {
 
 // EncryptTree encrypts the tree passed in through the EncryptTreeOpts
 func EncryptTree(opts EncryptTreeOpts) error {
+	if store, ok := opts.OutputStore.(sops.CommentEncryptionStore); ok && !store.EncryptComments() {
+		// Persist the policy so editing with the default store also keeps comments in plaintext.
+		opts.Tree.Metadata.UnencryptedComments = true
+	}
 	unencryptedMac, err := opts.Tree.Encrypt(opts.DataKey, opts.Cipher)
 	if err != nil {
 		return NewExitError(fmt.Sprintf("Error encrypting tree: %s", err), codes.ErrorEncryptingTree)
@@ -322,9 +333,10 @@ func FixAWSKMSEncryptionContextBug(opts GenericDecryptOpts, tree *sops.Tree) (*s
 	}
 
 	err = EncryptTree(EncryptTreeOpts{
-		DataKey: dataKey,
-		Tree:    tree,
-		Cipher:  opts.Cipher,
+		DataKey:     dataKey,
+		Tree:        tree,
+		Cipher:      opts.Cipher,
+		OutputStore: opts.InputStore,
 	})
 	if err != nil {
 		return nil, err

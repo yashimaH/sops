@@ -56,3 +56,53 @@ func TestMACWithCommentInSequence(t *testing.T) {
 	assert.True(t, ok)
 	assert.Equal(t, "commented", comment.Value)
 }
+
+func TestMarkedCommentSpansAESGCMNonceAndIntegrity(t *testing.T) {
+	key := bytes.Repeat([]byte{'m'}, 32)
+	original := sops.TreeBranch{
+		{Key: sops.Comment{Value: " **unique-secret**"}},
+		{Key: sops.Comment{Value: " **same-secret**"}},
+		{Key: sops.Comment{Value: " **same-secret**"}},
+		{Key: sops.Comment{Value: " host=**10.0.0.1** port=**10.0.0.1**"}},
+		{Key: "KEY", Value: "value"},
+	}
+
+	// Fresh encryption must generate distinct random IVs even for identical '**...**' spans.
+	tree := sops.Tree{
+		Metadata: sops.Metadata{UnencryptedComments: true},
+		Branches: sops.TreeBranches{append(sops.TreeBranch(nil), original...)},
+	}
+	freshCipher := aes.NewCipher()
+	encMAC, err := tree.Encrypt(key, freshCipher)
+	assert.NoError(t, err)
+
+	encUnique := tree.Branches[0][0].Key.(sops.Comment).Value
+	encSame0 := tree.Branches[0][1].Key.(sops.Comment).Value
+	encSame1 := tree.Branches[0][2].Key.(sops.Comment).Value
+	assert.NotEqual(t, encSame0, encSame1, "identical comment spans must use distinct random IVs on initial encrypt")
+	assert.Contains(t, encUnique, "**ENC[AES256_GCM,")
+	assert.Contains(t, encUnique, ",type:comment]**")
+
+	// Decrypting and re-encrypting with the same Cipher instance keeps unchanged spans stable,
+	// while generating a new IV when a span's plaintext changes.
+	editCipher := aes.NewCipher()
+	decMAC, err := tree.Decrypt(key, editCipher)
+	assert.NoError(t, err)
+	assert.Equal(t, encMAC, decMAC)
+	assert.Equal(t, original, tree.Branches[0])
+
+	// Keep line 0 unchanged, modify line 1's span.
+	tree.Branches[0][1].Key = sops.Comment{Value: " **updated-secret**"}
+	_, err = tree.Encrypt(key, editCipher)
+	assert.NoError(t, err)
+	assert.Equal(t, encUnique, tree.Branches[0][0].Key.(sops.Comment).Value, "unchanged comment span should keep stashed IV")
+	assert.NotEqual(t, encSame0, tree.Branches[0][1].Key.(sops.Comment).Value)
+
+	// Tampering with ciphertext or leaving unencrypted '**...**' in an encrypted file must fail Decrypt.
+	tamperedTree := sops.Tree{
+		Metadata: sops.Metadata{UnencryptedComments: true},
+		Branches: sops.TreeBranches{{{Key: sops.Comment{Value: " **unencrypted-leak**"}}}},
+	}
+	_, err = tamperedTree.Decrypt(key, aes.NewCipher())
+	assert.Error(t, err)
+}

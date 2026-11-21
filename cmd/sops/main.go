@@ -311,7 +311,7 @@ func main() {
 				},
 				cli.StringFlag{
 					Name:  "output-type",
-					Usage: "currently ini, json, yaml, dotenv and binary are supported. If not set, sops will use the input file's extension to determine the output format",
+					Usage: "currently ini, json, yaml, dotenv, dotenv_without_comment and binary are supported. dotenv_without_comment keeps comments in plaintext except '**...**' spans when encrypting. If not set, sops will use the input file's extension to determine the output format",
 				},
 				cli.StringFlag{
 					Name:  "filename",
@@ -805,7 +805,7 @@ func main() {
 				},
 				cli.StringFlag{
 					Name:  "output-type",
-					Usage: "currently json, yaml, dotenv, ini and binary are supported. If not set, sops will use the input file's extension to determine the output format",
+					Usage: "currently json, yaml, dotenv, dotenv_without_comment, ini and binary are supported. dotenv_without_comment keeps comments in plaintext except '**...**' spans when encrypting. If not set, sops will use the input file's extension to determine the output format",
 				},
 				cli.BoolFlag{
 					Name:  "ignore-mac",
@@ -976,7 +976,7 @@ func main() {
 				},
 				cli.StringFlag{
 					Name:  "output-type",
-					Usage: "currently json, yaml, dotenv, ini and binary are supported. If not set, sops will use the input file's extension to determine the output format",
+					Usage: "currently json, yaml, dotenv, dotenv_without_comment, ini and binary are supported. dotenv_without_comment keeps comments in plaintext except '**...**' spans when encrypting. If not set, sops will use the input file's extension to determine the output format",
 				},
 				cli.StringFlag{
 					Name:  "unencrypted-suffix",
@@ -1129,7 +1129,7 @@ func main() {
 				},
 				cli.StringFlag{
 					Name:  "output-type",
-					Usage: "currently json, yaml, dotenv, ini and binary are supported. If not set, sops will use the input file's extension to determine the output format",
+					Usage: "currently json, yaml, dotenv, dotenv_without_comment, ini and binary are supported. dotenv_without_comment keeps comments in plaintext except '**...**' spans when encrypting. If not set, sops will use the input file's extension to determine the output format",
 				},
 				cli.StringFlag{
 					Name:  "encryption-context",
@@ -1335,7 +1335,7 @@ func main() {
 				},
 				cli.StringFlag{
 					Name:  "output-type",
-					Usage: "currently json, yaml, dotenv, ini and binary are supported. If not set, sops will use the input file's extension to determine the output format",
+					Usage: "currently json, yaml, dotenv, dotenv_without_comment, ini and binary are supported. dotenv_without_comment keeps comments in plaintext except '**...**' spans when encrypting. If not set, sops will use the input file's extension to determine the output format",
 				},
 				cli.StringFlag{
 					Name:  "unencrypted-suffix",
@@ -1461,7 +1461,7 @@ func main() {
 				},
 				cli.StringFlag{
 					Name:  "output-type",
-					Usage: "currently json, yaml, dotenv, ini and binary are supported. If not set, sops will use the input file's extension to determine the output format",
+					Usage: "currently json, yaml, dotenv, dotenv_without_comment, ini and binary are supported. dotenv_without_comment keeps comments in plaintext except '**...**' spans when encrypting. If not set, sops will use the input file's extension to determine the output format",
 				},
 				cli.BoolFlag{
 					Name:  "value-file",
@@ -1597,7 +1597,7 @@ func main() {
 				},
 				cli.StringFlag{
 					Name:  "output-type",
-					Usage: "currently json, yaml, dotenv, ini and binary are supported. If not set, sops will use the input file's extension to determine the output format",
+					Usage: "currently json, yaml, dotenv, dotenv_without_comment, ini and binary are supported. dotenv_without_comment keeps comments in plaintext except '**...**' spans when encrypting. If not set, sops will use the input file's extension to determine the output format",
 				},
 				cli.IntFlag{
 					Name:  "shamir-secret-sharing-threshold",
@@ -1756,7 +1756,7 @@ func main() {
 		},
 		cli.StringFlag{
 			Name:  "output-type",
-			Usage: "currently json, yaml, dotenv, ini and binary are supported. If not set, sops will use the input file's extension to determine the output format",
+			Usage: "currently json, yaml, dotenv, dotenv_without_comment, ini and binary are supported. dotenv_without_comment keeps comments in plaintext except '**...**' spans when encrypting. If not set, sops will use the input file's extension to determine the output format",
 		},
 		cli.BoolFlag{
 			Name:  "show-master-keys, s",

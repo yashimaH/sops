@@ -62,6 +62,9 @@ func editExample(opts editExampleOpts) ([]byte, error) {
 		Metadata: metadataFromEncryptionConfig(opts.encryptConfig),
 		FilePath: path,
 	}
+	if store, ok := opts.OutputStore.(sops.CommentEncryptionStore); ok && !store.EncryptComments() {
+		tree.Metadata.UnencryptedComments = true
+	}
 
 	// Generate a data key
 	dataKey, errs := tree.GenerateDataKeyWithKeyServices(opts.KeyServices)
@@ -206,7 +209,7 @@ func editTreeImpl(tmpfile *os.File, tmpfileName string, opts editOpts, tree *sop
 
 	// Encrypt the file
 	err = common.EncryptTree(common.EncryptTreeOpts{
-		DataKey: dataKey, Tree: tree, Cipher: opts.Cipher,
+		DataKey: dataKey, Tree: tree, Cipher: opts.Cipher, OutputStore: opts.OutputStore,
 	})
 	if err != nil {
 		return createError(err)
