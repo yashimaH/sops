@@ -1,0 +1,78 @@
+name: Nix
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: Build and cache ${{ matrix.system }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: x86_64-linux
+            runner: ubuntu-24.04
+          - system: aarch64-linux
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Publishing requires a cache name and a token with write access to that cache.
+      # On same-repo pull requests where credentials are available, Cachix is used in read-only mode.
+      - name: Check Cachix configuration
+        id: cachix-config
+        env:
+          CACHIX_CACHE_NAME: ${{ vars.CACHIX_CACHE_NAME }}
+          CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+        run: |
+          if [[ -n "$CACHIX_CACHE_NAME" && -n "$CACHIX_AUTH_TOKEN" ]]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          elif [[ "$GITHUB_EVENT_NAME" != "pull_request" ]]; then
+            echo "::error::Set the CACHIX_CACHE_NAME repository variable and CACHIX_AUTH_TOKEN repository secret."
+            exit 1
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@0a0da11f76bfa89d9193817a437868f94cbf82dc # v31
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Cachix
+        if: steps.cachix-config.outputs.enabled == 'true'
+        uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
+        with:
+          name: ${{ vars.CACHIX_CACHE_NAME }}
+          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
+          skipPush: ${{ github.event_name == 'pull_request' }}
+          pathsToPush: result
+
+      - name: Build and test SOPS
+        env:
+          NIX_SYSTEM: ${{ matrix.system }}
+        run: |
+          nix build --no-write-lock-file --print-build-logs ".#packages.$NIX_SYSTEM.sops"
+          nix flake check --no-write-lock-file --print-build-logs
+
+      - name: Check the installed binary
+        run: ./result/bin/sops --disable-version-check --version
