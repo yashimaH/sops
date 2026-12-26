@@ -75,7 +75,7 @@ func (e sopsError) Error() string {
 const MacMismatch = sopsError("MAC mismatch")
 
 // MetadataNotFound occurs when the input file is malformed and doesn't have sops metadata in it
-const MetadataNotFound = sopsError("sops metadata not found")
+const MetadataNotFound = sopsError("sops metadata not found: the file does not appear to be encrypted with SOPS")
 
 type SopsKeyNotFound struct {
 	Key interface{}
@@ -199,55 +199,98 @@ func valueFromPathAndLeaf(path []interface{}, leaf interface{}) interface{} {
 	}
 }
 
-func set(branch interface{}, path []interface{}, value interface{}) (interface{}, bool) {
+// indexInSlice returns the position in slice of the item at index when
+// comments are not counted, or len(slice) if there is no such item.
+func indexInSlice(slice []interface{}, index int) int {
+	n := 0
+	for i, value := range slice {
+		if _, ok := value.(Comment); ok {
+			continue
+		}
+		if n == index {
+			return i
+		}
+		n++
+	}
+	return len(slice)
+}
+
+// set sets a value in branch for the specified path. If it returns an error,
+// branch is not modified.
+func set(branch interface{}, path []interface{}, value interface{}) (interface{}, bool, error) {
+	if len(path) == 0 {
+		return branch, false, fmt.Errorf("The path must not be empty")
+	}
 	switch branch := branch.(type) {
 	case TreeBranch:
 		for i, item := range branch {
 			if item.Key == path[0] {
-				var changed bool
 				if len(path) == 1 {
-					changed = !equals(branch[i].Value, value)
+					changed := !equals(item.Value, value)
 					branch[i].Value = value
-				} else {
-					branch[i].Value, changed = set(item.Value, path[1:], value)
+					return branch, changed, nil
 				}
-				return branch, changed
+				newValue, changed, err := set(item.Value, path[1:], value)
+				if err != nil {
+					return branch, false, err
+				}
+				branch[i].Value = newValue
+				return branch, changed, nil
 			}
 		}
 		// Not found, need to add the next path entry to the branch
-		value := valueFromPathAndLeaf(path, value)
-		if newBranch, ok := value.(TreeBranch); ok && len(newBranch) > 0 {
-			return append(branch, newBranch[0]), true
+		newBranch, ok := valueFromPathAndLeaf(path, value).(TreeBranch)
+		if !ok {
+			return branch, false, fmt.Errorf("Unsupported index type: %T for map, expected a string key, got %v", path[0], path[0])
 		}
-		return branch, true
+		return append(branch, newBranch[0]), true, nil
 	case []interface{}:
-		position := path[0].(int)
-		var changed bool
+		index, ok := path[0].(int)
+		if !ok {
+			return branch, false, fmt.Errorf("Unsupported index type: %T for list, expected an integer index, got %q", path[0], path[0])
+		}
+		position := indexInSlice(branch, index)
 		if len(path) == 1 {
 			if position >= len(branch) {
-				return append(branch, value), true
+				return append(branch, value), true, nil
 			}
-			changed = !equals(branch[position], value)
+			changed := !equals(branch[position], value)
 			branch[position] = value
-		} else {
-			if position >= len(branch) {
-				branch = append(branch, valueFromPathAndLeaf(path[1:], value))
-				changed = true
-			} else {
-				branch[position], changed = set(branch[position], path[1:], value)
-			}
+			return branch, changed, nil
 		}
-		return branch, changed
+		if position >= len(branch) {
+			return append(branch, valueFromPathAndLeaf(path[1:], value)), true, nil
+		}
+		newValue, changed, err := set(branch[position], path[1:], value)
+		if err != nil {
+			return branch, false, err
+		}
+		branch[position] = newValue
+		return branch, changed, nil
 	default:
 		newValue := valueFromPathAndLeaf(path, value)
-		return newValue, !equals(branch, newValue)
+		return newValue, !equals(branch, newValue), nil
 	}
 }
 
-// Set sets a value on a given tree for the specified path
+// Set sets a value on a given tree for the specified path. If the value cannot
+// be set, the tree is returned unchanged.
+//
+// Deprecated: use SetChecked() instead, which reports errors.
 func (branch TreeBranch) Set(path []interface{}, value interface{}) (TreeBranch, bool) {
-	v, changed := set(branch, path, value)
+	v, changed, _ := set(branch, path, value)
 	return v.(TreeBranch), changed
+}
+
+// SetChecked sets a value on a given tree for the specified path. It returns
+// an error if the path is empty, uses a string to index a list, or uses an
+// integer that is not an existing key to index a map.
+func (branch TreeBranch) SetChecked(path []interface{}, value interface{}) (TreeBranch, bool, error) {
+	v, changed, err := set(branch, path, value)
+	if err != nil {
+		return nil, false, err
+	}
+	return v.(TreeBranch), changed, nil
 }
 
 func unset(branch interface{}, path []interface{}) (interface{}, error) {
@@ -269,7 +312,11 @@ func unset(branch interface{}, path []interface{}) (interface{}, error) {
 		}
 		return nil, &SopsKeyNotFound{Msg: "Key not found: %s", Key: path[0]}
 	case []interface{}:
-		position := path[0].(int)
+		position, ok := path[0].(int)
+		if !ok {
+			return nil, fmt.Errorf("Unsupported index type: %T for list, expected an integer index, got %q", path[0], path[0])
+		}
+		position = indexInSlice(branch, position)
 		if position >= len(branch) {
 			return nil, &SopsKeyNotFound{Msg: "Index %d out of bounds", Key: path[0]}
 		}
@@ -290,6 +337,9 @@ func unset(branch interface{}, path []interface{}) (interface{}, error) {
 
 // Unset removes a value on a given tree from the specified path
 func (branch TreeBranch) Unset(path []interface{}) (TreeBranch, error) {
+	if len(path) == 0 {
+		return nil, fmt.Errorf("The path must not be empty")
+	}
 	v, err := unset(branch, path)
 	if err != nil {
 		return nil, err
@@ -312,8 +362,12 @@ func (branch TreeBranch) Truncate(path []interface{}) (interface{}, error) {
 	for _, component := range path {
 		switch component := component.(type) {
 		case string:
+			currentBranch, ok := current.(TreeBranch)
+			if !ok {
+				return nil, fmt.Errorf("component ['%s'] is string, but tree part is not a map", component)
+			}
 			found := false
-			for _, item := range current.(TreeBranch) {
+			for _, item := range currentBranch {
 				if item.Key == component {
 					current = item.Value
 					found = true
@@ -324,13 +378,18 @@ func (branch TreeBranch) Truncate(path []interface{}) (interface{}, error) {
 				return nil, fmt.Errorf("component ['%s'] not found", component)
 			}
 		case int:
-			if reflect.ValueOf(current).Kind() != reflect.Slice {
+			// A TreeBranch is a slice as well, but it represents a map.
+			if _, ok := current.(TreeBranch); ok || reflect.ValueOf(current).Kind() != reflect.Slice {
 				return nil, fmt.Errorf("component [%d] is integer, but tree part is not a slice", component)
 			}
-			if reflect.ValueOf(current).Len() <= component {
+			position := component
+			if slice, ok := current.([]interface{}); ok {
+				position = indexInSlice(slice, component)
+			}
+			if reflect.ValueOf(current).Len() <= position {
 				return nil, fmt.Errorf("component [%d] accesses out of bounds", component)
 			}
-			current = reflect.ValueOf(current).Index(component).Interface()
+			current = reflect.ValueOf(current).Index(position).Interface()
 		}
 	}
 	return current, nil
@@ -409,6 +468,7 @@ func (branch TreeBranch) walkBranch(in TreeBranch, path []string, commentsStack 
 				return nil, err
 			}
 			if encComment, ok := enc.(Comment); ok {
+				encComment.Inline = c.Inline
 				in[i].Key = encComment
 				continue
 			} else if comment, ok := enc.(string); ok {
@@ -677,6 +737,10 @@ func (tree Tree) Encrypt(key []byte, cipher Cipher) (string, error) {
 	return fmt.Sprintf("%X", hash.Sum(nil)), nil
 }
 
+type DecryptOptions struct {
+	AcceptUnencryptedComments bool
+}
+
 // Decrypt walks over the tree and decrypts all values with the provided cipher,
 // except those whose key ends with the UnencryptedSuffix specified on the Metadata struct,
 // those not ending with EncryptedSuffix, if EncryptedSuffix is provided (by default it is not),
@@ -685,7 +749,10 @@ func (tree Tree) Encrypt(key []byte, cipher Cipher) (string, error) {
 // If decryption is successful, it returns the MAC for the decrypted tree
 // (all values if MACOnlyEncrypted is false, or only over values which end
 // up decrypted if MACOnlyEncrypted is true).
-func (tree Tree) Decrypt(key []byte, cipher Cipher) (string, error) {
+func (tree Tree) DecryptWithOptions(key []byte, cipher Cipher, options *DecryptOptions) (string, error) {
+	if options == nil {
+		return "", fmt.Errorf("options must not be nil")
+	}
 	log.Debug("Decrypting tree")
 	audit.SubmitEvent(audit.DecryptEvent{
 		File: tree.FilePath,
@@ -721,6 +788,9 @@ func (tree Tree) Decrypt(key []byte, cipher Cipher) (string, error) {
 				if isComment {
 					v, err = cipher.Decrypt(c.Value, key, pathString)
 					if err != nil {
+						if !options.AcceptUnencryptedComments {
+							return nil, fmt.Errorf("Found unexpected unencrypted comment in file. Error: %w", err)
+						}
 						// Assume the comment was not encrypted in the first place
 						log.WithField("comment", c.Value).
 							Warn("Found possibly unencrypted comment in file. " +
@@ -765,6 +835,14 @@ func (tree Tree) Decrypt(key []byte, cipher Cipher) (string, error) {
 	return fmt.Sprintf("%X", hash.Sum(nil)), nil
 }
 
+// Backwards compatibility helper for DecryptWithOptions.
+func (tree Tree) Decrypt(key []byte, cipher Cipher) (string, error) {
+	options := &DecryptOptions{
+		AcceptUnencryptedComments: true, // for backwards compatibility, will change in the future
+	}
+	return tree.DecryptWithOptions(key, cipher, options)
+}
+
 // GenerateDataKey generates a new random data key and encrypts it with all MasterKeys.
 func (tree Tree) GenerateDataKey() ([]byte, []error) {
 	newKey := make([]byte, 32)
@@ -777,12 +855,18 @@ func (tree Tree) GenerateDataKey() ([]byte, []error) {
 
 // GenerateDataKeyWithKeyServices generates a new random data key and encrypts it with all MasterKeys.
 func (tree *Tree) GenerateDataKeyWithKeyServices(svcs []keyservice.KeyServiceClient) ([]byte, []error) {
+	return tree.GenerateDataKeyWithKeyServicesContext(context.Background(), svcs)
+}
+
+// GenerateDataKeyWithKeyServicesContext generates a new random data key and encrypts it with all MasterKeys,
+// using the provided context for key service calls.
+func (tree *Tree) GenerateDataKeyWithKeyServicesContext(ctx context.Context, svcs []keyservice.KeyServiceClient) ([]byte, []error) {
 	newKey := make([]byte, 32)
 	_, err := rand.Read(newKey)
 	if err != nil {
 		return nil, []error{fmt.Errorf("Could not generate random key: %s", err)}
 	}
-	return newKey, tree.Metadata.UpdateMasterKeysWithKeyServices(newKey, svcs)
+	return newKey, tree.Metadata.UpdateMasterKeysWithKeyServicesContext(ctx, newKey, svcs)
 }
 
 // Metadata holds information about a file encrypted by sops
@@ -884,6 +968,12 @@ func (m *Metadata) MasterKeyCount() int {
 
 // UpdateMasterKeysWithKeyServices encrypts the data key with all master keys using the provided key services
 func (m *Metadata) UpdateMasterKeysWithKeyServices(dataKey []byte, svcs []keyservice.KeyServiceClient) (errs []error) {
+	return m.UpdateMasterKeysWithKeyServicesContext(context.Background(), dataKey, svcs)
+}
+
+// UpdateMasterKeysWithKeyServicesContext encrypts the data key with all master keys using the provided
+// key services, using the provided context for key service calls.
+func (m *Metadata) UpdateMasterKeysWithKeyServicesContext(ctx context.Context, dataKey []byte, svcs []keyservice.KeyServiceClient) (errs []error) {
 	if len(svcs) == 0 {
 		return []error{
 			fmt.Errorf("no key services provided, cannot update master keys"),
@@ -930,7 +1020,7 @@ func (m *Metadata) UpdateMasterKeysWithKeyServices(dataKey []byte, svcs []keyser
 			var keyErrs []error
 			encrypted := false
 			for _, svc := range svcs {
-				rsp, err := svc.Encrypt(context.Background(), &keyservice.EncryptRequest{
+				rsp, err := svc.Encrypt(ctx, &keyservice.EncryptRequest{
 					Key:       &svcKey,
 					Plaintext: part,
 				})
@@ -962,6 +1052,13 @@ func (m *Metadata) UpdateMasterKeys(dataKey []byte) (errs []error) {
 // GetDataKeyWithKeyServices retrieves the data key, asking KeyServices to decrypt it with each
 // MasterKey in the Metadata's KeySources until one of them succeeds.
 func (m *Metadata) GetDataKeyWithKeyServices(svcs []keyservice.KeyServiceClient, decryptionOrder []string) ([]byte, error) {
+	return m.GetDataKeyWithKeyServicesContext(context.Background(), svcs, decryptionOrder)
+}
+
+// GetDataKeyWithKeyServicesContext retrieves the data key, asking KeyServices to decrypt it with each
+// MasterKey in the Metadata's KeySources until one of them succeeds, using the provided context for
+// key service calls.
+func (m *Metadata) GetDataKeyWithKeyServicesContext(ctx context.Context, svcs []keyservice.KeyServiceClient, decryptionOrder []string) ([]byte, error) {
 	if m.DataKey != nil {
 		return m.DataKey, nil
 	}
@@ -971,7 +1068,7 @@ func (m *Metadata) GetDataKeyWithKeyServices(svcs []keyservice.KeyServiceClient,
 	}
 	var parts [][]byte
 	for i, group := range m.KeyGroups {
-		part, err := decryptKeyGroup(group, svcs, decryptionOrder)
+		part, err := decryptKeyGroup(ctx, group, svcs, decryptionOrder)
 		if err == nil {
 			parts = append(parts, part)
 		}
@@ -1001,14 +1098,14 @@ func (m *Metadata) GetDataKeyWithKeyServices(svcs []keyservice.KeyServiceClient,
 // decryptKeyGroup tries to decrypt the contents of the provided KeyGroup with
 // any of the MasterKeys in the KeyGroup with any of the provided key services,
 // returning as soon as one key service succeeds.
-func decryptKeyGroup(group KeyGroup, svcs []keyservice.KeyServiceClient, decryptionOrder []string) ([]byte, error) {
+func decryptKeyGroup(ctx context.Context, group KeyGroup, svcs []keyservice.KeyServiceClient, decryptionOrder []string) ([]byte, error) {
 	var keyErrs []error
 	// Sort MasterKeys in the group so we try them in specific order
 	// Use sorted indices to avoid group slice modification
 	indices := sortKeyGroupIndices(group, decryptionOrder)
 	for _, indexVal := range indices {
 		key := group[indexVal]
-		part, err := decryptKey(key, svcs)
+		part, err := decryptKey(ctx, key, svcs)
 		if err != nil {
 			keyErrs = append(keyErrs, err)
 		} else {
@@ -1051,7 +1148,7 @@ func sortKeyGroupIndices(group KeyGroup, decryptionOrder []string) []int {
 
 // decryptKey tries to decrypt the contents of the provided MasterKey with any
 // of the key services, returning as soon as one key service succeeds.
-func decryptKey(key keys.MasterKey, svcs []keyservice.KeyServiceClient) ([]byte, error) {
+func decryptKey(ctx context.Context, key keys.MasterKey, svcs []keyservice.KeyServiceClient) ([]byte, error) {
 	svcKey := keyservice.KeyFromMasterKey(key)
 	var part []byte
 	decryptErr := decryptKeyError{
@@ -1065,7 +1162,7 @@ func decryptKey(key keys.MasterKey, svcs []keyservice.KeyServiceClient) ([]byte,
 		if part == nil {
 			var rsp *keyservice.DecryptResponse
 			rsp, err = svc.Decrypt(
-				context.Background(),
+				ctx,
 				&keyservice.DecryptRequest{
 					Ciphertext: key.EncryptedDataKey(),
 					Key:        &svcKey,

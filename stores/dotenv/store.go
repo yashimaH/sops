@@ -62,6 +62,7 @@ func (store *Store) LoadPlainFile(in []byte) (sops.TreeBranches, error) {
 	var branch sops.TreeBranch
 
 	for _, line := range bytes.Split(in, []byte("\n")) {
+		line = bytes.TrimSuffix(line, []byte("\r"))
 		if len(line) == 0 {
 			continue
 		}
@@ -101,6 +102,7 @@ func (store *Store) EmitEncryptedFile(in sops.Tree) ([]byte, error) {
 // EmitPlainFile returns the plaintext file's bytes corresponding to a sops
 // runtime object
 func (store *Store) EmitPlainFile(in sops.TreeBranches) ([]byte, error) {
+	stores.WarnAboutDroppedDocuments("dotenv", in)
 	buffer := bytes.Buffer{}
 	for _, item := range in[0] {
 		if stores.IsComplexValue(item.Value) {
@@ -126,10 +128,10 @@ func (store *Store) EmitPlainFile(in sops.TreeBranches) ([]byte, error) {
 
 // EmitValue returns a single value as bytes
 func (Store) EmitValue(v interface{}) ([]byte, error) {
-	if s, ok := v.(string); ok {
-		return []byte(s), nil
+	if v == nil || stores.IsComplexValue(v) {
+		return nil, fmt.Errorf("the dotenv store only supports emitting simple values, got %T", v)
 	}
-	return nil, fmt.Errorf("the dotenv store only supports emitting strings, got %T", v)
+	return []byte(stores.ValToString(v)), nil
 }
 
 // EmitExample returns the bytes corresponding to an example Flat Tree runtime object

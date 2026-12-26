@@ -10,9 +10,11 @@ import (
 	"github.com/getsops/sops/v3"
 	"github.com/getsops/sops/v3/aes"
 	sopsage "github.com/getsops/sops/v3/age"
+	"github.com/getsops/sops/v3/cmd/sops/codes"
 	"github.com/getsops/sops/v3/cmd/sops/common"
 	"github.com/getsops/sops/v3/config"
 	"github.com/getsops/sops/v3/keyservice"
+	"github.com/getsops/sops/v3/stores/yaml"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -54,8 +56,10 @@ OTHER=line1\nline2#value
 
 				encryptedPath := filepath.Join(t.TempDir(), ".env.sops.env")
 				storesConfig := config.NewStoresConfig()
-				inputStore := common.DefaultStoreForPathOrFormat(storesConfig, plainPath, "dotenv")
-				outputStore := common.DefaultStoreForPathOrFormat(storesConfig, encryptedPath, outputType)
+				inputStore, err := common.DefaultStoreForPathOrFormat(storesConfig, plainPath, "dotenv")
+				require.NoError(t, err)
+				outputStore, err := common.DefaultStoreForPathOrFormat(storesConfig, encryptedPath, outputType)
+				require.NoError(t, err)
 				defaultStore := common.DefaultStoreForPath(storesConfig, encryptedPath)
 				masterKey, err := sopsage.MasterKeyFromRecipient(identity.Recipient().String())
 				require.NoError(t, err)
@@ -149,8 +153,10 @@ PUBLIC_unencrypted=visible
 	require.NoError(t, os.WriteFile(plainPath, []byte(plaintext), 0600))
 
 	storesConfig := config.NewStoresConfig()
-	inputStore := common.DefaultStoreForPathOrFormat(storesConfig, plainPath, "dotenv")
-	outputStore := common.DefaultStoreForPathOrFormat(storesConfig, encryptedPath, "dotenv_without_comment")
+	inputStore, err := common.DefaultStoreForPathOrFormat(storesConfig, plainPath, "dotenv")
+	require.NoError(t, err)
+	outputStore, err := common.DefaultStoreForPathOrFormat(storesConfig, encryptedPath, "dotenv_without_comment")
+	require.NoError(t, err)
 	defaultStore := common.DefaultStoreForPath(storesConfig, encryptedPath)
 	masterKey, err := sopsage.MasterKeyFromRecipient(identity.Recipient().String())
 	require.NoError(t, err)
@@ -220,4 +226,37 @@ PUBLIC_unencrypted=visible
 	assert.NotContains(t, string(edited), "編集後の秘匿コメント")
 	expectedEdited := strings.Replace(expectedUpdated, "ここの行を暗号化対象にしてほしい", "編集後の秘匿コメント", 1)
 	verifyEncrypted(edited, expectedEdited)
+}
+
+func TestValidateFileForEncryption(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		input string
+		code  int
+	}{
+		{name: "empty", code: codes.NeedAtLeastOneDocument},
+		{name: "plain single document", input: "secret: value\n"},
+		{name: "plain multiple documents", input: "secret: first\n---\nsecret: second\n"},
+		{name: "metadata in first document", input: "sops: {}\n---\nsecret: value\n", code: codes.FileAlreadyEncrypted},
+		{name: "metadata in second document", input: "secret: value\n---\nsops: {}\n", code: codes.FileAlreadyEncrypted},
+		{name: "metadata in middle document", input: "secret: first\n---\nsops: {}\n---\nsecret: last\n", code: codes.FileAlreadyEncrypted},
+		{name: "metadata in last document", input: "secret: first\n---\nsecret: second\n---\nsops: {}\n", code: codes.FileAlreadyEncrypted},
+		{name: "nested sops key", input: "secret: first\n---\napp:\n  sops: value\n"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			store := &yaml.Store{}
+			branches, err := store.LoadPlainFile([]byte(tt.input))
+			require.NoError(t, err)
+			userErr, code := validateFileForEncryption(store, branches)
+			assert.Equal(t, tt.code, code)
+			switch tt.code {
+			case codes.FileAlreadyEncrypted:
+				assert.IsType(t, &fileAlreadyEncryptedError{}, userErr)
+			case codes.NeedAtLeastOneDocument:
+				assert.IsType(t, &needAtLeastOneDocument{}, userErr)
+			default:
+				assert.Nil(t, userErr)
+			}
+		})
+	}
 }
